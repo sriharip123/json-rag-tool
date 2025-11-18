@@ -1,0 +1,30 @@
+:: Text → JSON
+docker run --rm --network json-rag-tool_default curlimages/curl:latest ^
+  curl -X POST http://json-rag-api:8001/text-to-json ^
+  -H "Content-Type: application/json" ^
+  -d "{\"text\":\"A customer order with name, address having street and city, items array with sku and quantity, and total amount\"}"
+
+:: JSON → Text
+docker run --rm --network json-rag-tool_default curlimages/curl:latest ^
+  curl -X POST http://json-rag-api:8001/json-to-text ^
+  -H "Content-Type: application/json" ^
+  -d "{\"json_str\":\"{\\\"orderId\\\":\\\"ORD123\\\",\\\"customer\\\":{\\\"name\\\":\\\"John\\\"}}\"}"
+  
+  
+  
+  
+ # 1. Bring everything up (including curl pod)
+docker compose up -d
+
+# 2. All your test commands become ONE-LINERS:
+docker compose exec curl curl http://json-rag-api:8001/health
+
+docker compose exec curl curl -X POST http://json-rag-api:8001/text-to-json \  
+ -H "Content-Type: application/json" \  -d '{"text":"A customer with name, email and list of orders"}'
+
+docker compose exec curl curl -X POST http://json-rag-api:8001/json-to-text \
+  -H "Content-Type: application/json" \
+  -d '{"json_str":"{\"orderId\":\"123\",\"items\":[]}"}'
+
+# Ingest your context (even easier now)
+docker compose exec curl curl -X POST http://json-rag-api:8001/ingest-paired

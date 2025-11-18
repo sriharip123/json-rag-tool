@@ -1,0 +1,37 @@
+[
+  {
+    "json": {
+      "name": "string",
+      "age": "integer",
+      "email": "string",
+      "hobbies": [
+        "string"
+      ],
+      "isActive": "boolean"
+    },
+    "text": "A user profile containing name, age, email, list of hobbies, and active status."
+  },
+  {
+    "json": {
+      "orderId": "string",
+      "customer": {
+        "name": "string",
+        "address": {
+          "street": "string",
+          "city": "string",
+          "zip": "string"
+        }
+      },
+      "items": [
+        {
+          "sku": "string",
+          "qty": "integer",
+          "price": "number"
+        }
+      ],
+      "total": "number",
+      "status": "enum: pending | shipped | delivered"
+    },
+    "text": "An e-commerce order with ID, nested customer + address, line items array, total, and status."
+  }
+]

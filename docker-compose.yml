@@ -1,0 +1,21 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    volumes: [ollama:/root/.ollama]
+
+  rag-api:
+    build: .
+    ports: ["8001:8001"]
+    volumes:
+      - .:/app
+      - faiss_data:/app/faiss_index   # ← This persists your embeddings
+    depends_on: [ollama]
+
+  curl:
+    image: curlimages/curl:latest
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+volumes:
+  ollama:
+  faiss_data:
