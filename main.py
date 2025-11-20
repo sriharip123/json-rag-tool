@@ -2,6 +2,7 @@ import asyncio
 import json
 import pathlib
 import time
+import hashlib
 from collections import deque
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -17,9 +18,11 @@ _json_to_text_chain = None
 _initialized = False
 _last_error = "Not started"
 _prompt_history = deque(maxlen=5)  # Store last 5 prompts
+_document_hashes = set()  # Store hashes of ingested documents
 
 FAISS_INDEX_PATH = "/app/faiss_index"
 PROMPT_HISTORY_FILE = "/app/prompt_history.json"
+DOCUMENT_HASHES_FILE = "/app/document_hashes.json"
 
 # Load prompt history from file on startup
 def load_prompt_history():
@@ -40,6 +43,32 @@ def save_prompt_history():
             json.dump(list(_prompt_history), f, indent=2)
     except Exception as e:
         print(f"Failed to save prompt history: {e}")
+
+# Load document hashes from file on startup
+def load_document_hashes():
+    global _document_hashes
+    try:
+        if pathlib.Path(DOCUMENT_HASHES_FILE).exists():
+            with open(DOCUMENT_HASHES_FILE, 'r') as f:
+                data = json.load(f)
+                _document_hashes = set(data)
+                print(f"Loaded {len(_document_hashes)} document hashes")
+    except Exception as e:
+        print(f"Failed to load document hashes: {e}")
+
+# Save document hashes to file
+def save_document_hashes():
+    try:
+        with open(DOCUMENT_HASHES_FILE, 'w') as f:
+            json.dump(list(_document_hashes), f, indent=2)
+    except Exception as e:
+        print(f"Failed to save document hashes: {e}")
+
+# Generate hash for a JSON/text pair
+def get_document_hash(json_obj: dict, text: str) -> str:
+    """Generate a unique hash for a JSON/text pair"""
+    content = json.dumps(json_obj, sort_keys=True) + text
+    return hashlib.sha256(content.encode()).hexdigest()
 
 # Callback handler to capture prompts
 class PromptCaptureHandler(BaseCallbackHandler):
@@ -135,6 +164,7 @@ async def init_deps():
 @app.on_event("startup")
 async def startup():
     load_prompt_history()
+    load_document_hashes()
     asyncio.create_task(init_deps())
 
 @app.get("/health")
@@ -165,6 +195,11 @@ async def ingest_paired():
     format_time = time.time() - format_start
     print(f"[{time.strftime('%H:%M:%S')}] Formatted {len(docs)} documents for ingestion (took {format_time:.2f}s)")
     
+    # Track hashes
+    for d in data:
+        doc_hash = get_document_hash(d['json'], d['text'])
+        _document_hashes.add(doc_hash)
+    
     embed_start = time.time()
     print(f"[{time.strftime('%H:%M:%S')}] Adding texts to vectorstore (generating embeddings)...")
     await asyncio.to_thread(_vectorstore.add_texts, docs)
@@ -177,6 +212,9 @@ async def ingest_paired():
     save_time = time.time() - save_start
     print(f"[{time.strftime('%H:%M:%S')}] FAISS index saved (took {save_time:.2f}s)")
     
+    # Save document hashes
+    save_document_hashes()
+    
     total_time = time.time() - start_time
     print(f"[{time.strftime('%H:%M:%S')}] ✓ Ingested {len(docs)} paired examples - TOTAL TIME: {total_time:.2f}s")
     
@@ -187,6 +225,62 @@ class TextInput(BaseModel):
 
 class JsonInput(BaseModel):
     json_str: str
+
+class PairedExample(BaseModel):
+    json: dict
+    text: str
+
+@app.post("/ingest-example")
+async def ingest_example(payload: PairedExample):
+    """Add a single JSON/text pair to the vector store"""
+    if not _initialized:
+        raise HTTPException(503, "Still initializing...")
+    
+    start_time = time.time()
+    print(f"[{time.strftime('%H:%M:%S')}] Starting ingest-example...")
+    
+    # Check for duplicate
+    doc_hash = get_document_hash(payload.json, payload.text)
+    if doc_hash in _document_hashes:
+        print(f"[{time.strftime('%H:%M:%S')}] Duplicate detected, skipping ingestion")
+        return {
+            "success": False,
+            "message": "Duplicate entry detected - this example already exists in the vector store",
+            "hash": doc_hash
+        }
+    
+    # Format for vector store
+    doc = f"JSON:\n{json.dumps(payload.json, indent=2)}\n\nTEXT:\n{payload.text}"
+    
+    # Add to vector store
+    embed_start = time.time()
+    print(f"[{time.strftime('%H:%M:%S')}] Adding to vectorstore (generating embedding)...")
+    await asyncio.to_thread(_vectorstore.add_texts, [doc])
+    embed_time = time.time() - embed_start
+    print(f"[{time.strftime('%H:%M:%S')}] Text added successfully (took {embed_time:.2f}s)")
+    
+    # Track hash
+    _document_hashes.add(doc_hash)
+    
+    # Save FAISS index
+    save_start = time.time()
+    print(f"[{time.strftime('%H:%M:%S')}] Saving FAISS index to disk...")
+    await asyncio.to_thread(_vectorstore.save_local, FAISS_INDEX_PATH)
+    save_time = time.time() - save_start
+    print(f"[{time.strftime('%H:%M:%S')}] FAISS index saved (took {save_time:.2f}s)")
+    
+    # Save document hashes
+    save_document_hashes()
+    
+    total_time = time.time() - start_time
+    print(f"[{time.strftime('%H:%M:%S')}] ✓ Example ingested - TOTAL TIME: {total_time:.2f}s")
+    
+    return {
+        "success": True,
+        "message": "Example added to vector store",
+        "ingestion_time": f"{total_time:.2f}s",
+        "hash": doc_hash
+    }
 
 @app.post("/text-to-json")
 async def text_to_json(payload: TextInput):
@@ -250,3 +344,103 @@ async def json_to_text(payload: JsonInput):
 def get_prompt_history():
     """Get the last 5 prompts sent to the model"""
     return {"history": list(_prompt_history)}
+
+@app.get("/document-hashes")
+def get_document_hashes():
+    """Get all document hashes currently tracked"""
+    return {
+        "total_hashes": len(_document_hashes),
+        "hashes": list(_document_hashes)
+    }
+
+@app.post("/verify-and-cleanup-duplicates")
+async def verify_and_cleanup_duplicates():
+    """Verify FAISS index for duplicates and rebuild without them"""
+    if not _initialized:
+        raise HTTPException(503, "Still initializing...")
+    
+    print(f"[{time.strftime('%H:%M:%S')}] Starting duplicate verification from FAISS index...")
+    
+    # Get all documents from FAISS docstore
+    docstore = _vectorstore.docstore
+    all_docs = list(docstore._dict.values())
+    
+    print(f"[{time.strftime('%H:%M:%S')}] Found {len(all_docs)} documents in FAISS index")
+    
+    # Parse documents and calculate hashes
+    doc_hashes = {}
+    duplicates = []
+    unique_docs = []
+    
+    for idx, doc in enumerate(all_docs):
+        content = doc.page_content
+        
+        # Try to parse JSON and TEXT from the document
+        try:
+            if "JSON:" in content and "TEXT:" in content:
+                json_part = content.split("TEXT:")[0].replace("JSON:", "").strip()
+                text_part = content.split("TEXT:")[1].strip()
+                
+                # Parse JSON
+                json_obj = json.loads(json_part)
+                doc_hash = get_document_hash(json_obj, text_part)
+                
+                if doc_hash in doc_hashes:
+                    duplicates.append({
+                        "index": idx,
+                        "duplicate_of_index": doc_hashes[doc_hash],
+                        "hash": doc_hash,
+                        "text_preview": text_part[:100] + "..." if len(text_part) > 100 else text_part
+                    })
+                else:
+                    doc_hashes[doc_hash] = idx
+                    unique_docs.append(content)
+            else:
+                # Keep non-standard format docs
+                unique_docs.append(content)
+        except Exception as e:
+            print(f"[{time.strftime('%H:%M:%S')}] Warning: Could not parse document {idx}: {e}")
+            unique_docs.append(content)
+    
+    # If duplicates found, rebuild FAISS index
+    if duplicates:
+        print(f"[{time.strftime('%H:%M:%S')}] Rebuilding FAISS index with {len(unique_docs)} unique documents...")
+        
+        from langchain_ollama import OllamaEmbeddings
+        from langchain_community.vectorstores.faiss import FAISS
+        
+        embeddings = OllamaEmbeddings(model="llama3.1:8b", base_url="http://ollama:11434")
+        
+        # Create new FAISS index with unique documents
+        new_vectorstore = await asyncio.to_thread(
+            FAISS.from_texts,
+            unique_docs,
+            embeddings
+        )
+        
+        # Save new index
+        await asyncio.to_thread(new_vectorstore.save_local, FAISS_INDEX_PATH)
+        
+        # Update global vectorstore and retriever
+        global _vectorstore, _retriever
+        _vectorstore = new_vectorstore
+        _retriever = _vectorstore.as_retriever(search_kwargs={"k": 2})
+        
+        print(f"[{time.strftime('%H:%M:%S')}] FAISS index rebuilt successfully")
+    
+    # Update hash store
+    _document_hashes.clear()
+    _document_hashes.update(doc_hashes.keys())
+    save_document_hashes()
+    
+    print(f"[{time.strftime('%H:%M:%S')}] Verification complete: {len(duplicates)} duplicates removed")
+    
+    return {
+        "success": True,
+        "total_documents": len(all_docs),
+        "unique_documents": len(unique_docs),
+        "duplicates_found": len(duplicates),
+        "duplicates_removed": len(duplicates),
+        "duplicates": duplicates,
+        "message": f"FAISS index {'rebuilt with' if duplicates else 'verified,'} {len(unique_documents)} unique documents"
+    }

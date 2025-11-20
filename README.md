@@ -55,6 +55,34 @@ POST /ingest-paired
 ```
 Loads JSON/text pairs from `context_examples.json` into the vector store.
 
+### Ingest Single Example
+```bash
+POST /ingest-example
+Content-Type: application/json
+
+{
+  "json": {
+    "name": "string",
+    "age": "integer",
+    "email": "string",
+    "hobbies": ["string"],
+    "isActive": "boolean"
+  },
+  "text": "A user profile containing name, age, email, list of hobbies, and active status."
+}
+```
+
+Response:
+```json
+{
+  "success": true,
+  "message": "Example added to vector store",
+  "ingestion_time": "120.45s"
+}
+```
+
+Adds a single JSON/text pair directly to the vector store without modifying the context file.
+
 ### Text to JSON
 ```bash
 POST /text-to-json
