@@ -138,7 +138,7 @@ async def init_deps():
 
             # JSON → Text chain
             _json_to_text_chain = (
-                {"context": retriever | (lambda docs: "\n\n".join(d.page_content for d in docs) if docs else ""),
+                {"context": (lambda x: json.dumps(x)) | retriever | (lambda docs: "\n\n".join(d.page_content for d in docs) if docs else ""),
                  "input": lambda x: json.dumps(x, indent=2)}
                 | ChatPromptTemplate.from_messages([
                     ("system", "Describe the JSON in clear English using retrieved examples for style.\n\nExamples:\n{context}"),
@@ -315,7 +315,10 @@ async def json_to_text(payload: JsonInput):
     if not _initialized:
         raise HTTPException(503, "Initializing")
     
-    obj = json.loads(payload.json_str)
+    try:
+        obj = json.loads(payload.json_str)
+    except json.JSONDecodeError as e:
+        raise HTTPException(400, f"Invalid JSON: {str(e)}")
     
     # Create callback handler to capture prompt
     callback = PromptCaptureHandler()
@@ -356,6 +359,7 @@ def get_document_hashes():
 @app.post("/verify-and-cleanup-duplicates")
 async def verify_and_cleanup_duplicates():
     """Verify FAISS index for duplicates and rebuild without them"""
+    global _vectorstore, _retriever
     if not _initialized:
         raise HTTPException(503, "Still initializing...")
     
@@ -422,7 +426,6 @@ async def verify_and_cleanup_duplicates():
         await asyncio.to_thread(new_vectorstore.save_local, FAISS_INDEX_PATH)
         
         # Update global vectorstore and retriever
-        global _vectorstore, _retriever
         _vectorstore = new_vectorstore
         _retriever = _vectorstore.as_retriever(search_kwargs={"k": 2})
         
@@ -442,5 +445,5 @@ async def verify_and_cleanup_duplicates():
         "duplicates_found": len(duplicates),
         "duplicates_removed": len(duplicates),
         "duplicates": duplicates,
-        "message": f"FAISS index {'rebuilt with' if duplicates else 'verified,'} {len(unique_documents)} unique documents"
+        "message": f"FAISS index {'rebuilt with' if duplicates else 'verified,'} {len(unique_docs)} unique documents"
     }

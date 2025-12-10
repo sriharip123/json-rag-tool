@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "name": "Update Docs on Source Change",
+  "description": "Listens for changes to Python source files (*.py), requirements.txt, Dockerfile, and docker-compose files. When these files are edited, asks the agent to review the changes and update the README.md accordingly to keep documentation in sync with the codebase.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "*.py",
+      "requirements.txt",
+      "Dockerfile",
+      "Dockerfile.gpu",
+      "docker-compose.yml",
+      "docker-compose.gpu.yml"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Source files have been modified. Please review the recent changes and update the README.md file to reflect any new functionality, changed behavior, updated dependencies, or modified setup instructions. Ensure the documentation accurately describes the current state of the project."
+  }
+}
